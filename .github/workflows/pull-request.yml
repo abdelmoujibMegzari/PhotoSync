@@ -1,0 +1,88 @@
+name: Pull Request Checks
+
+on:
+  pull_request:
+
+jobs:
+  pre-commit:
+    name: Pre-commit checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --dev
+        working-directory: pubsub
+
+      - name: Run pre-commit
+        run: uv run --directory pubsub pre-commit run --all-files
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: photosync
+          POSTGRES_PASSWORD: ${{ secrets.TEST_DB_PASSWORD }}
+          POSTGRES_DB: photosync_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --dev
+        working-directory: pubsub
+
+      - name: Run tests with coverage
+        run: uv run pytest
+        working-directory: pubsub
+        env:
+          DATABASE_URL: postgresql+asyncpg://photosync:${{ secrets.TEST_DB_PASSWORD }}@localhost:5432/photosync_test
+          AUTH_TOKEN: ${{ secrets.TEST_AUTH_TOKEN }}
+          BYTES_TTL_DAYS: "1"
+          UPLOAD_DIR: /tmp/photosync-test
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: pubsub/coverage.xml
+
+  vulnerability-scan:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Audit Python dependencies
+        run: uvx pip-audit -r <(uv export --no-dev --directory pubsub)
+
+      - name: Trivy — filesystem and Dockerfile scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
